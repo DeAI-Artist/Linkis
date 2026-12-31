@@ -1,0 +1,26 @@
+{
+  "name": "linkis-chat",
+  "private": true,
+  "scripts": {
+    "pdfjs": "rm -rf public/pdfjs && mkdir -p public/pdfjs && cp -R node_modules/pdfjs-dist/cmaps node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs node_modules/pdfjs-dist/LICENSE public/pdfjs/",
+    "dev": "npm run pdfjs && next dev",
+    "build": "npm run pdfjs && next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@noble/curves": "1.2.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "ethers": "^6.18.0",
+    "katex": "^0.16.47",
+    "next": "^16.5.3",
+    "pdfjs-dist": "6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  }
+}

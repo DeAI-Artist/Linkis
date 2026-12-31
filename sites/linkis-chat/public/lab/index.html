@@ -1,0 +1,150 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Linkis file maker</title>
+<!--
+  Runs a Python script out of an answer, to get the file that it makes. Nobody has checked the script, so
+  this page is sent with a policy (next.config.mjs) that gives it an origin of its own: it cannot reach the
+  site, its keys or its chats, and loads nothing but Python and its packages. lib/files/python.js opens it
+  out of sight and closes it afterwards, which also ends a script that never would.
+-->
+<script id="worker" type="text/plain">
+const PYTHON = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/'
+const FONT = 'https://cdn.jsdelivr.net/npm/@expo-google-fonts/noto-sans-sc@0.4.4/400Regular/NotoSansSC_400Regular.ttf'
+// Packages that do not come with Pyodide: what a script imports, what is installed, what that needs from Pyodide
+const MORE = {
+  openpyxl: [['openpyxl==3.1.5', 'et-xmlfile==2.0.0'], []],
+  xlsxwriter: [['xlsxwriter==3.3.7'], []],
+  docx: [['python-docx==1.2.0'], ['lxml', 'typing-extensions']],
+  pptx: [['python-pptx==1.0.2', 'xlsxwriter==3.3.7'], ['lxml', 'pillow', 'typing-extensions']],
+  reportlab: [['reportlab==4.4.4'], ['pillow', 'charset-normalizer']],
+  fpdf: [['fpdf2==2.8.4'], ['pillow', 'fonttools']],
+  pypdf: [['pypdf==6.1.1'], []],
+  qrcode: [['qrcode==8.2'], ['pillow']],
+  ebooklib: [['EbookLib==0.20'], ['lxml', 'six']],
+  mido: [['mido==1.3.3'], ['packaging']],
+  icalendar: [['icalendar==6.3.1'], ['python-dateutil', 'tzdata']],
+  seaborn: [['seaborn==0.13.2'], ['matplotlib', 'pandas', 'numpy']],
+  ezdxf: [['ezdxf==1.4.2'], ['numpy', 'fonttools', 'pyparsing', 'typing-extensions']],
+}
+const BEFORE = `
+import os
+os.environ['MPLBACKEND'] = 'Agg'
+os.makedirs('/mnt/data', exist_ok=True)
+os.chdir('/mnt/data')
+WIDE = '/fonts/wide.ttf'
+try:
+    import matplotlib, logging
+    from matplotlib import font_manager
+    logging.getLogger('matplotlib.font_manager').setLevel(logging.CRITICAL)
+    if os.path.exists(WIDE):
+        # Under every name that scripts use for a font with Chinese letters, and behind any other font
+        for name in ['Noto Sans SC', 'Noto Sans CJK SC', 'Noto Sans CJK JP', 'SimHei', 'SimSun', 'Microsoft YaHei', 'PingFang SC', 'Heiti SC', 'Heiti TC', 'STHeiti', 'STSong', 'Songti SC', 'KaiTi', 'FangSong', 'Arial Unicode MS', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Source Han Sans SC', 'Hiragino Sans GB']:
+            font_manager.fontManager.ttflist.append(font_manager.FontEntry(fname=WIDE, name=name, style='normal', variant='normal', weight=400, stretch='normal', size='scalable'))
+        matplotlib.rcParams['font.sans-serif'] = ['DejaVu Sans', 'Noto Sans SC']
+        found = font_manager.FontManager._find_fonts_by_props
+        def with_wide(self, prop, *args, **more):
+            fonts = found(self, prop, *args, **more)
+            return fonts if WIDE in fonts else [*fonts, WIDE]
+        font_manager.FontManager._find_fonts_by_props = with_wide
+    matplotlib.rcParams['axes.unicode_minus'] = False
+except ImportError: pass
+try:
+    from PIL import ImageFont
+    whole = ImageFont.truetype
+    def truetype(font=None, size=10, *args, **more):
+        if os.path.exists(WIDE): return whole(WIDE, size)
+        try: return whole(font, size, *args, **more)
+        except OSError: return ImageFont.load_default(size)
+    ImageFont.truetype = truetype
+except ImportError: pass
+try:
+    from reportlab.pdfbase import ttfonts
+    first = ttfonts.TTFont.__init__
+    def opened(self, name, filename, *args, **more):
+        first(self, name, WIDE if isinstance(filename, str) and not os.path.exists(filename) and os.path.exists(WIDE) else filename, *args, **more)
+    ttfonts.TTFont.__init__ = opened
+except ImportError: pass
+import builtins
+def no_input(*_): raise RuntimeError('it asked for input, which nobody can give here')
+builtins.input = no_input
+`
+const tell = (kind, more = {}, moved = []) => postMessage({ kind, ...more }, moved)
+
+// Nothing that a page without an origin loads is kept by the browser. So the site's page fetches the large
+// parts, which are then there the next time, and hands them over.
+const asked = new Map(), direct = self.fetch.bind(self)
+self.fetch = (input, options) => {
+  const url = String(input?.url ?? input)
+  if (!url.startsWith(PYTHON) && url !== FONT) return direct(input, options)
+  return new Promise((ok, no) => { asked.set(asked.size + 1, { ok, no }); tell('need', { id: asked.size, url, integrity: options?.integrity }) })
+}
+function have({ id, bytes, type }) {
+  if (bytes) asked.get(id)?.ok(new Response(bytes, { headers: { 'content-type': type } }))
+  else asked.get(id)?.no(new TypeError('a part of Python did not load'))
+}
+
+self.onmessage = async ({ data }) => {
+  if (data.kind === 'have') return have(data)
+  const { code, name } = data
+  let loaded = false
+  try {
+    // Chromium starts no module worker on a page without an origin, and Pyodide wants none that has importScripts
+    self.importScripts = () => { throw new Error('not here') }
+    const { loadPyodide } = await import(PYTHON + 'pyodide.mjs')
+    const python = await loadPyodide({ indexURL: PYTHON, stdout: () => {}, stderr: () => {} })
+    await python.loadPackagesFromImports(code, { messageCallback: () => {} })
+    const wanted = python.pyimport('pyodide.code').find_imports(code).toJs()
+    if (wanted.includes('pandas') && /excel|xlsx/i.test(code)) wanted.push('openpyxl', 'xlsxwriter') // pandas imports them itself
+    const more = wanted.map(one => MORE[one]).filter(Boolean)
+    if (more.length) {
+      await python.loadPackage(['micropip', ...new Set(more.flatMap(([, needs]) => needs))], { messageCallback: () => {} })
+      await python.pyimport('micropip').install.callKwargs([...new Set(more.flatMap(([installs]) => installs))], { deps: false })
+    }
+    if (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(code)) {
+      const font = await fetch(FONT)
+      python.FS.mkdirTree('/fonts')
+      if (font.ok) python.FS.writeFile('/fonts/wide.ttf', new Uint8Array(await font.arrayBuffer()))
+    }
+    python.runPython(BEFORE)
+    loaded = true
+    let failed = ''
+    try {
+      await python.runPythonAsync(code, { globals: python.toPy({ __name__: '__main__' }), filename: 'script.py' })
+    } catch (error) {
+      if (!/^SystemExit(: (0|None))?$/.test(error.message.trim().split('\n').at(-1))) failed = error.message.trim().split('\n').at(-1)
+    }
+    // The file of that name, or the only one of that kind
+    const all = []
+    const look = folder => { for (const one of python.FS.readdir(folder)) if (one !== '.' && one !== '..') { const path = folder + '/' + one; python.FS.isDir(python.FS.stat(path).mode) ? look(path) : all.push(path) } }
+    look('/mnt/data')
+    const kind = name.split('.').pop().toLowerCase(), alike = all.filter(path => path.toLowerCase().endsWith('.' + kind))
+    const path = all.find(one => one.split('/').pop().normalize('NFC') === name) ?? (alike.length === 1 ? alike[0] : null)
+    if (failed || !path) return tell('failed', { message: failed || 'the script did not save ' + name, loaded })
+    const bytes = python.FS.readFile(path)
+    tell('made', { bytes: bytes.buffer }, [bytes.buffer])
+  } catch (error) {
+    tell('failed', { message: String(error?.message ?? error).trim().split('\n').at(-1), loaded })
+  }
+}
+</script>
+<script>
+  let worker
+  function work(task, tries) {
+    worker = new Worker(URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' })))
+    const end = said => {
+      worker.terminate()
+      // The connection broke while Python was loading
+      if (said.kind === 'failed' && !said.loaded && tries > 1) setTimeout(work, 1500, task, tries - 1)
+      else parent.postMessage(said, '*', said.bytes ? [said.bytes] : [])
+    }
+    worker.onmessage = ({ data }) => data.kind === 'need' ? parent.postMessage(data, '*') : end(data)
+    worker.onerror = event => end({ kind: 'failed', message: event.message || 'Python could not start' })
+    worker.postMessage(task)
+  }
+  onmessage = ({ source, data }) => {
+    if (source !== parent) return
+    if (data.kind === 'have') worker?.postMessage(data, data.bytes ? [data.bytes] : [])
+    else if (!worker) work(data, 3)
+  }
+  if (parent !== window) parent.postMessage({ kind: 'ready' }, '*')
+</script>

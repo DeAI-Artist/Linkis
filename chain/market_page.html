@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linkis</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 62%, transparent); --hue: #1f7a5c; }
+  @media (prefers-color-scheme: dark) { :root { --hue: #5cc79f; } }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  h1 { font-size: 1.35rem; margin: 0; } h2 { font-size: 1.05rem; margin: 2.5rem 0 .75rem; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  p { margin: .5rem 0; } .soft { color: var(--soft); font-size: .9rem; }
+  textarea, select, button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: .5rem .7rem; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 5.5rem; resize: vertical; }
+  button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--hue); } button:disabled { opacity: .5; cursor: default; }
+  button.main { background: var(--hue); border-color: var(--hue); color: Canvas; }
+  :focus-visible { outline: 2px solid var(--hue); outline-offset: 2px; }
+  .row { display: flex; align-items: center; gap: .6rem; margin-top: .6rem; flex-wrap: wrap; }
+  .item { border-top: 1px solid var(--line); padding: .9rem 0; }
+  .answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; } td, th { text-align: left; padding: .45rem .5rem .45rem 0; border-top: 1px solid var(--line); vertical-align: top; } th { font-weight: 500; color: var(--soft); border: 0; }
+  .wide { overflow-x: auto; }
+</style>
+<header><h1>Linkis</h1><button id="connect">Connect wallet</button></header>
+<p class="soft" id="note">Stake LINKIS and ask as often as you like. When providers are busy, more bandwidth goes first, and whoever has just asked waits behind the others.</p>
+
+<h2>Ask</h2>
+<textarea id="input" aria-label="Your request" placeholder="What do you want to know?"></textarea>
+<div class="row"><select id="service" aria-label="Service"></select><button class="main" id="ask" disabled>Ask</button><span class="soft" id="left"></span><button id="claim" hidden>Get free bandwidth</button></div>
+<p class="soft" id="progress" role="status"></p>
+<div id="answers"></div>
+
+<h2>Providers</h2>
+<div class="wide"><table><thead><tr><th>Provider<th>Services<th>Status<th>Rating<th>Completed</thead><tbody id="providers"></tbody></table></div>
+
+<h2>Reward epochs</h2>
+<p class="soft" id="pool"></p>
+<div class="wide"><table id="epochs" hidden><thead><tr><th>Epoch<th>Rewards released<th>Work<th>Coordinator vote</thead><tbody></tbody></table></div>
+
+<h2>Your rewards</h2>
+<div id="rewards" class="soft">Connect the wallet rewards are paid to.</div>
+
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, text, ...kids) => { const e = document.createElement(tag); if (text != null) e.textContent = text; e.append(...kids); return e }
+let account = '', market = null
+// Who stakes a newcomer's first position, on the networks that have somebody.
+const faucets = { 'linkis-3': 'https://chat.linkis.world/faucet' }
+// Where rewards are held, and where to read it, on the networks that pay any.
+const vaults = { 'linkis-3': { rpc: 'https://ethereum-sepolia-rpc.publicnode.com', accounts: '0xb9F19c6D581bC7097c5d3B4fc26BA143D732B0A4' } }
+
+// The chain signs and hashes canonical JSON: keys in order, no spaces.
+const canonical = v => Array.isArray(v) ? '[' + v.map(canonical) + ']'
+  : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])) + '}' : JSON.stringify(v)
+
+// crypto.subtle is missing on pages served over plain http, which a node is.
+function sha256(text) {
+  const rot = (x, n) => x >>> n | x << 32 - n, bytes = new TextEncoder().encode(text), K = [], H = []
+  for (let n = 2; K.length < 64; n++) { let prime = true; for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false
+    if (prime) { const f = p => (Math.pow(n, p) % 1) * 2 ** 32 | 0; if (H.length < 8) H.push(f(1 / 2)); K.push(f(1 / 3)) } }
+  const padded = new Uint8Array((bytes.length + 9 + 63 >> 6) << 6); padded.set(bytes); padded[bytes.length] = 128
+  const view = new DataView(padded.buffer); view.setUint32(padded.length - 4, bytes.length * 8); view.setUint32(padded.length - 8, bytes.length / 2 ** 29)
+  for (let at = 0; at < padded.length; at += 64) {
+    const w = []; let [a, b, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i++) {
+      w[i] = i < 16 ? view.getInt32(at + i * 4) : (w[i - 16] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ w[i - 15] >>> 3) + w[i - 7] + (rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ w[i - 2] >>> 10)) | 0
+      const x = (h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + (e & f ^ ~e & g) + K[i] + w[i]) | 0
+      const y = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + (a & b ^ a & c ^ b & c)) | 0;
+      [a, b, c, d, e, f, g, h] = [x + y | 0, a, b, c, d + x | 0, e, f, g]
+    }
+    [a, b, c, d, e, f, g, h].forEach((x, i) => H[i] = H[i] + x | 0)
+  }
+  return '0x' + H.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
+const wait = ms => new Promise(done => setTimeout(done, ms))
+async function get(path) { const r = await fetch(path), v = await r.json(); if (!r.ok) throw new Error(v.error || r.statusText); return v }
+
+async function send(kind, body) {
+  const from = 'evm:' + account, { nonce } = await get('/client?address=' + account)
+  const message = canonical({ body, chain_id: market.chain_id, from, kind, nonce })
+  const hex = '0x' + [...new TextEncoder().encode(message)].map(b => b.toString(16).padStart(2, '0')).join('')
+  const signature = await window.ethereum.request({ method: 'personal_sign', params: [hex, account] })
+  const r = await fetch('/tx', { method: 'POST', body: JSON.stringify({ kind, from, nonce, body, signature }) }), sent = await r.json()
+  if (!r.ok) throw new Error(sent.error)
+  for (let i = 0; i < 120; i++) {
+    const done = await fetch('/result?hash=' + sent.hash)
+    if (done.ok) { if (!(await done.json()).ok) throw new Error('The network refused it. No provider may be there, or the line is full.'); return sent.hash }
+    await wait(500)
+  }
+  throw new Error('It was not in a block after a minute. Try again.')
+}
+
+$('connect').onclick = async () => {
+  if (!window.ethereum) { $('note').textContent = 'No wallet found in this browser. Install one, then reload.'; return }
+  try { market ??= await get('/market'); [account] = await window.ethereum.request({ method: 'eth_requestAccounts' }) } catch (e) { $('note').textContent = e.message; return }
+  account = account.toLowerCase(); $('connect').textContent = account.slice(0, 6) + '…' + account.slice(-4)
+  $('ask').disabled = false; rewards(); left()
+}
+
+async function left() {
+  const c = await get('/client?address=' + account)
+  $('claim').hidden = c.units > 0 || !faucets[market.chain_id]
+  $('left').textContent = !c.units ? 'This wallet has staked no LINKIS yet. New stake counts within about a minute.'
+    : c.line ? c.units + (c.units === 1 ? ' unit' : ' units') + ' of bandwidth.' : c.left + ' of ' + c.limit + ' points left today.'
+}
+
+$('claim').onclick = async () => {
+  const say = text => $('progress').textContent = text
+  $('claim').disabled = true; say('Staking 10 LINKIS for you. This takes about a minute and costs you nothing.')
+  try {
+    const answer = await fetch(faucets[market.chain_id], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: account }) })
+    if (!answer.ok) throw new Error((await answer.json()).error)
+    for (let tries = 0; !(await get('/client?address=' + account)).units; tries++) { if (tries > 90) throw new Error('It is staked, but the chain has not seen it yet. Look again in a minute.'); await wait(2000) }
+    say('You can ask now.')
+  } catch (e) { say(e.message) }
+  $('claim').disabled = false; left().catch(() => {})
+}
+
+$('ask').onclick = async () => {
+  const input = $('input').value, service = $('service').value, say = text => $('progress').textContent = text
+  if (!input.trim()) { say('Write something first.'); return }
+  $('ask').disabled = true
+  try {
+    say('Sign the request in your wallet.')
+    const id = await send('REQUEST_SERVICE', { service, input_hash: sha256(input), model: '' })
+    let response, provider = ''
+    for (;;) {
+      const found = await get('/job?id=' + id)
+      if (found.job.status === 'QUEUED') { say(found.ahead ? 'Every provider is busy. ' + found.ahead + ' ahead of you.' : 'Waiting for a provider.'); await wait(2000); continue }
+      if (found.job.blocked) throw new Error('Content review refused this question. Three of those in a day suspend you for three days.')
+      if (found.job.status === 'FAILED') throw new Error(found.job.tried.length ? 'Every provider tried failed to answer.' : 'No provider got to it in time. Try again later.')
+      provider = found.job.provider; say('Waiting for ' + provider + '.')
+      try { response = await fetch(found.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ request: id, input }) }); if (response.ok) break } catch {}
+      await wait(2000)
+    }
+    const type = response.headers.get('content-type') || ''
+    const shown = el('div'); shown.className = 'answer'
+    if (type.startsWith('image/')) { const i = el('img'); i.alt = input; i.style.maxWidth = '100%'; i.src = URL.createObjectURL(await response.blob()); shown.append(i) }
+    else if (type.startsWith('video/')) { const v = el('video'); v.controls = true; v.style.maxWidth = '100%'; v.src = URL.createObjectURL(await response.blob()); shown.append(v) }
+    else { const text = await response.text(); try { shown.textContent = JSON.parse(text).choices[0].message.content } catch { shown.textContent = text } }
+    const row = el('div'), status = el('span', 'Review ' + provider + ':'); row.className = 'row'; status.className = 'soft'; row.append(status)
+    const buttons = [1, 2, 3, 4, 5].map(score => { const b = el('button', String(score)); b.setAttribute('aria-label', score + ' out of 5'); b.onclick = () => review(id, score, buttons, status); return b })
+    row.append(...buttons)
+    const item = el('div', null, el('p', input), shown, row); item.className = 'item'; $('answers').prepend(item); $('input').value = ''; say('')
+  } catch (e) { say(e.message) }
+  $('ask').disabled = false; providers(); left().catch(() => {})
+}
+
+async function review(id, score, buttons, status) {
+  buttons.forEach(b => b.disabled = true)
+  try {
+    for (let i = 0; (await get('/job?id=' + id)).job.status !== 'COMPLETED'; i++) { if (i > 60) throw new Error('The provider has not confirmed this one yet.'); status.textContent = 'Waiting for the provider to confirm.'; await wait(1000) }
+    status.textContent = 'Sign the review in your wallet.'
+    await send('REVIEW_SERVICE', { request: id, score }); status.textContent = 'You gave it ' + score + ' out of 5.'; buttons.forEach(b => b.remove()); providers()
+  } catch (e) { status.textContent = e.message; buttons.forEach(b => b.disabled = false) }
+}
+
+const words = { SERVING: 'Serving', SUSPENDED: 'Suspended', OFFLINE: 'Offline', SIGNED_OFF: 'Signed off', EXPELLED: 'Expelled', DEREGISTERED: 'Left', NO_PROFILE: 'No profile yet', UNDER_BONDED: 'Too little locked' }
+async function providers() {
+  const list = (await get('/providers')).providers.filter(p => !p.leaving).sort((a, b) => (b.status === 'SERVING') - (a.status === 'SERVING'))
+  $('providers').replaceChildren(...list.map(p => { const row = el('tr')
+    const left = p.suspended_for_millis > 0 && p.online ? ', ' + Math.ceil(p.suspended_for_millis / 60000) + ' min left' : ''
+    row.append(el('td', p.profile ? p.profile.name : p.id), el('td', p.services.join(', ')), el('td', words[p.status] + left),
+      el('td', p.reviewers ? p.rating.toFixed(1) + ' (' + p.reviewers + ')' : 'None yet'), el('td', String(Object.values(p.completed).reduce((a, b) => a + b, 0)))); return row }))
+  if (!list.length) { const cell = el('td', 'No provider has registered yet.'); cell.colSpan = 5; $('providers').append(el('tr', null, cell)) }
+}
+
+const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ')
+async function epochs() {
+  const { open, epochs } = await get('/epochs')
+  $('pool').textContent = 'Rewards have been collecting since ' + at(open.epoch_start) + ' UTC. They are shared by whoever completes work before ' + at(open.epoch_end) + ' UTC; if nobody does, they stay for the next day.'
+  $('epochs').hidden = !epochs.length
+  $('epochs').tBodies[0].replaceChildren(...epochs.slice(0, 10).map(e => el('tr', null, el('td', String(e.epoch)), el('td', at(e.start) + ' to ' + at(e.end)),
+    el('td', Object.entries(e.credits).map(([s, c]) => c / 100 + ' ' + s).join(', ')),
+    el('td', (e.approved ? 'Approved' : 'Voting') + ': ' + e.votes.length + (e.votes.length === 1 ? ' coordinator' : ' coordinators') + ' with ' + e.power + ' power, ' + e.quorum + ' needed'))))
+}
+
+const word = hex => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0')
+const linkis = wei => (Number(wei / 10n ** 14n) / 1e4).toLocaleString('en-US', { maximumFractionDigits: 4 }) + ' LINKIS'
+async function onSepolia(vault, method, params) {
+  const answer = await (await fetch(vault.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()
+  if (answer.error) throw new Error(answer.error.message)
+  return answer.result
+}
+async function rewards() {
+  const held = await get('/rewards?address=' + account), open = Object.entries(held.open_credits), vault = vaults[market.chain_id], parts = []
+  if (open.length) parts.push(el('p', 'This epoch so far: ' + open.map(([s, c]) => c + ' ' + s + ' credits').join(', ') + '.'))
+  if (vault) {
+    // RewardAccounts.accountsOf(address): (account, locked, available)[]
+    const raw = (await onSepolia(vault, 'eth_call', [{ to: vault.accounts, data: '0x0b2f2618' + word(account) }, 'latest'])).slice(2)
+    const words = raw.match(/.{64}/g) || [], rows = []
+    for (let n = 2; n + 2 < words.length; n += 3) rows.push({ id: words[n], locked: BigInt('0x' + words[n + 1]), available: BigInt('0x' + words[n + 2]) })
+    const sum = key => rows.reduce((all, r) => all + r[key], 0n)
+    if (rows.length) {
+      const b = el('button', 'Withdraw ' + linkis(sum('available'))), status = el('span', linkis(sum('locked')) + ' still locked. One part in 182 of it is let go every day.'), row = el('div', null, status, b)
+      row.className = 'row item'; b.disabled = sum('available') === 0n
+      b.onclick = async () => { b.disabled = true; try {
+        await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x' + held.chain_id.toString(16) }] })
+        // RewardAccounts.withdraw(bytes32[])
+        const tx = await window.ethereum.request({ method: 'eth_sendTransaction', params: [{ from: account, to: vault.accounts, data: '0xfe2b3924' + word('20') + word(rows.length.toString(16)) + rows.map(r => r.id).join('') }] })
+        status.textContent = 'Sent. Waiting for it to be mined.'
+        for (let i = 0; i < 60; i++) { const mined = await onSepolia(vault, 'eth_getTransactionReceipt', [tx]); if (mined) { if (mined.status !== '0x1') throw new Error('The withdrawal was refused.'); return rewards() } await wait(3000) }
+      } catch (e) { status.textContent = e.message; b.disabled = false } }
+      parts.push(row)
+    }
+  }
+  $('rewards').replaceChildren(...parts)
+  if (!parts.length) $('rewards').textContent = 'Nothing earned by this address yet.'
+}
+
+(async () => {
+  try {
+    market = await get('/market')
+    $('service').replaceChildren(...market.rules.services.map(s => { const o = el('option', s.id + (market.serving[s.id] ? '' : ' (nobody serving)')); o.value = s.id; return o }))
+    await Promise.all([providers(), epochs()]); setInterval(() => { providers().catch(() => {}); epochs().catch(() => {}); if (account) left().catch(() => {}) }, 15000)
+  } catch (e) { $('note').textContent = 'This node has nothing to show yet: ' + e.message + '.' }
+})()
+</script>
+</html>

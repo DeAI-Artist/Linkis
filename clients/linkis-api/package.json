@@ -1,0 +1,23 @@
+{
+  "name": "linkis-api",
+  "version": "1.0.0",
+  "description": "An OpenAI-compatible API on your own computer that asks the Linkis network, paid with your own stake",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "linkis-api": "linkis-api.mjs"
+  },
+  "scripts": {
+    "start": "node linkis-api.mjs",
+    "test": "node --test test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ethers": "6.18.0"
+  },
+  "devDependencies": {
+    "openai": "7.83.0"
+  }
+}
